@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html>
+
+<head>
+    <title>Tom Chat</title>
+    <style>
+        body {
+            font-family: monospace;
+            background: #111;
+            color: #eee;
+            padding: 20px;
+        }
+
+        #messages {
+            height: 300px;
+            overflow-y: auto;
+            border: 1px solid #444;
+            padding: 10px;
+            margin-bottom: 10px;
+        }
+    </style>
+</head>
+
+<body>
+    <h2>Tom Chat</h2>
+    <div id="messages"></div>
+    <input id="msgInput" placeholder="Type a message..." />
+    <button onclick="sendMsg()">Send</button>
+
+    <script>
+        const ws = new WebSocket(`ws://${location.host}/ws`);
+        const messagesDiv = document.getElementById("messages");
+
+        ws.onmessage = (event) => {
+            const p = document.createElement("p");
+            p.textContent = event.data;
+            messagesDiv.appendChild(p);
+        };
+
+        function sendMsg() {
+            const input = document.getElementById("msgInput");
+            if (input.value.trim()) {
+                ws.send(input.value);
+                input.value = "";
+            }
+        }
+    </script>
+</body>
+
+</html>
