@@ -23,24 +23,53 @@
 
 <body>
     <h2>Tom Chat</h2>
+
+    <input id="username" placeholder="Username" />
+    <select id="room">
+        <option value="general">general</option>
+        <option value="coding">coding</option>
+        <option value="random">random</option>
+    </select>
+    <button onclick="join()">Join</button>
+
     <div id="messages"></div>
+
     <input id="msgInput" placeholder="Type a message..." />
     <button onclick="sendMsg()">Send</button>
 
     <script>
-        const ws = new WebSocket(`ws://${location.host}/ws`);
+        let ws;
         const messagesDiv = document.getElementById("messages");
 
-        ws.onmessage = (event) => {
-            const p = document.createElement("p");
-            p.textContent = event.data;
-            messagesDiv.appendChild(p);
-        };
+        function join() {
+            const username = document.getElementById("username").value;
+            const room = document.getElementById("room").value;
+
+            ws = new WebSocket(`ws://${location.host}/ws`);
+
+            ws.onopen = () => {
+                ws.send(JSON.stringify({ username, room }));
+            };
+
+            ws.onmessage = (event) => {
+                const data = JSON.parse(event.data);
+                const p = document.createElement("p");
+
+                if (data.type === "chat") {
+                    p.textContent = `${data.username}: ${data.text}`;
+                } else {
+                    p.textContent = data.message;
+                }
+
+                messagesDiv.appendChild(p);
+                messagesDiv.scrollTop = messagesDiv.scrollHeight;
+            };
+        }
 
         function sendMsg() {
             const input = document.getElementById("msgInput");
-            if (input.value.trim()) {
-                ws.send(input.value);
+            if (ws && ws.readyState === WebSocket.OPEN && input.value.trim()) {
+                ws.send(JSON.stringify({ text: input.value }));
                 input.value = "";
             }
         }

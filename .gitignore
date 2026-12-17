@@ -1,19 +1,2 @@
-# Python virtual environment
-venv/
-.venv/
-
-# Python compiled cache files
+﻿venv/
 __pycache__/
-*.py[cod]
-
-# Local SQLite database (we'll add this soon!)
-*.db
-*.sqlite3
-
-# Environment variables & secrets (API keys, secret tokens)
-.env
-
-# OS / Editor clutter
-.DS_Store
-Thumbs.db
-.vscode/
