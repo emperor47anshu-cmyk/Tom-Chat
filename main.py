@@ -1,92 +1,183 @@
 import json
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect
-from fastapi.staticfiles import StaticFiles
-from fastapi.responses import FileResponse
+import re
 
-class ConnectionManager:
+import protocol
+from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse
+from pydantic import BaseModel
+
+MAX_MESSAGE_LEN = 500
+
+ROOM_NAME_PATTERN = re.compile(r"^[a-z0-9_-]{2,20}$")
+
+
+class RoomCreate(BaseModel):
+    name: str 
+    created_by: str = "anon"
+
+
+class connection_manager:
     def __init__(self):
         self.rooms = {"general": [], "coding": [], "random": []}
         self.usernames = {}
-        pass
+
 
     def is_username_taken(self, username: str) -> bool:
-        # Loop over self.usernames.values() and return True if any existing_name.lower() == username.lower()
         for existing_name in self.usernames.values():
             if existing_name.lower() == username.lower():
                 return True
         return False
 
     async def connect(self, websocket: WebSocket, username: str, room: str) -> bool:
-        # 1. If not username.strip() or self.is_username_taken(username):
         stripped_name = username.strip()
         if not stripped_name or self.is_username_taken(stripped_name):
-            await websocket.send_text(json.dumps({"type": "error" , "message": "username unavailable!!"}))
+            error_packet = protocol.pack(protocol.MSG_ERROR,json.dumps({"type": "error", "message": "username is unavailable !!!"}) )
+            
+            await websocket.send_bytes(error_packet)
             return False
-        #       await websocket.send_text(json.dumps({"type": "error", "message": "Username unavailable!"}))
-        #       return False
+
         self.usernames[websocket] = stripped_name
-        self.rooms[room].append(websocket)
+        self.rooms.setdefault(room, []).append(websocket)
         return True
 
     def disconnect(self, websocket: WebSocket, room: str):
-        # 1. If room in self.rooms and websocket in self.rooms[room]:
         if room in self.rooms and websocket in self.rooms[room]:
             self.rooms[room].remove(websocket)
-        return self.usernames.pop(websocket,None)
-        #       self.rooms[room].remove(websocket)
-        # 2. Return self.usernames.pop(websocket, None)
-        pass
-
-    async def broadcast(self, room: str, payload: dict):
-        # Convert payload to string using json.dumps(payload)
-        message = json.dumps(payload)
-        # Loop through every client in self.rooms.get(room, []) and await client.send_text(...)
-        for client in self.rooms.get(room,[]):
-            await client.send_text(message)
-        pass
+        
+        return self.usernames.pop (websocket, None)
 
 
+    async def broadcast(self, room: str, msg_type: int, payload: dict):
+        packet = protocol.pack(msg_type, json.dumps(payload))
+        dead = []
+
+        for client in list(self.rooms.get(room, [])):
+            try:
+                await client.send_bytes(packet)
+            
+            
+            except Exception:
+                dead.append(client)
+                
+
+        for client in dead:
+            self.disconnect(client, room)
+
+    def room_users(self,room:str)->list[str]:
+        return [self.usernames[ws] for ws in self.rooms.get(room,[])if ws in self.usernames]
+    
+                
 
 app = FastAPI()
-manager = ConnectionManager()
+manager =  connection_manager()
+
+
 @app.get("/")
 async def get_home():
     return FileResponse("index.html")
 
+
+@app.get("/rooms/page")
+async def get_rooms_page():
+    return FileResponse("rooms.html")
+
+
+@app.get("/rooms")
+async def get_rooms():
+    return {"rooms": list(manager.rooms.keys())}
+
+
+@app.post("/rooms", status_code=201)
+async def create_room(body: RoomCreate):
+    name = body.name.strip().lower()
+    if not ROOM_NAME_PATTERN.match(name):
+        raise  HTTPException(status_code=400, detail="Use 2-20 chars: a-z, 0-9, -, _")
+    if name in manager.rooms:
+        raise HTTPException(status_code=409, detail="Room already exists")
+    manager.rooms[name] = []
+    return {"name": name}
+
+PROTECTED_ROOMS = {"general", "coding", "random"}
+
 @app.websocket("/ws")
 async def websocket_endpoint(websocket: WebSocket):
-    # Blank 1: How do we accept the incoming websocket connection?
     await websocket.accept()
-
-    # Wait for the user's first message (e.g., '{"username": "Anshuman", "room": "general"}')
-    raw_data = await websocket.receive_text()
-    data = json.loads(raw_data)
-
-    username = data["username"]
-    room = data["room"]
-
-    # Blank 2: Call manager.connect with websocket, username, and room
-    connected = await manager.connect(websocket, username, room)
-    if not connected:
-        await websocket.close()
-        return
-    payload = {"type": "system" ,"message": f"{username} joined"}
-    await manager.broadcast(room,payload)
+    room = None
+    username = None
     try:
+        raw_data = await websocket.receive_bytes()
+        msg_type, payload_str = protocol.unpack(raw_data)
+
+        if msg_type != protocol.MSG_JOIN:
+            await websocket.close()
+            return
+
+        data = json.loads(payload_str)
+        
+        username = str(data["username"]).strip()
+        room = str(data["room"]).strip().lower()
+
+        if not await manager.connect(websocket, username, room):
+            await websocket.close()
+            return
+        await manager.broadcast(room,protocol.MSG_JOIN,{"type":"system","message":f"{username} Joined","users":manager.room_users(room),},)
         while True:
-              raw_data = await websocket.receive_text()
-              data = json.loads(raw_data)
-              payload = {"type": "chat", "username": username, "text": data["text"]}
-              await manager.broadcast(room,payload)
-            
-
+            raw_data = await websocket.receive_bytes()
+            try:
                 
+                msg_type, payload_str = protocol.unpack(raw_data)
+                text = str(json.loads(payload_str)["text"]).strip()
+            except (ValueError, KeyError, TypeError):
+                continue
 
+            if msg_type != protocol.MSG_CHAT or not text:
+                continue
+
+            await manager.broadcast(
+                room,
+                protocol.MSG_CHAT,
+                {"type": "chat", "username": username, "text": text[:MAX_MESSAGE_LEN]},
+            )
+            #closing time
     except WebSocketDisconnect:
-            manager.disconnect(websocket, room)
-            payload ={"type": "system" ,"message": f"{username} left"}
-            await manager.broadcast(room, payload)
+       
+        pass
+
+    except (ValueError, KeyError, TypeError):
+        try:
+            await websocket.close()
+        
+        except Exception: 
+            pass
+    finally:
+        if room :
+            left_user = manager.disconnect(websocket,room)
+            if left_user:
+                await manager.broadcast(room,protocol.MSG_LEAVE,{"type":"system","message":f"{left_user} left","users":manager.room_users(room),},)
+                
+                
+                
+                
+                
+                
+                
+                
+                
+                
+                
+                
+                
+                
+                
+                
+           
             
-
-
-    
+            
+            
+            
+            
+            
+            
+            
+            
+       
